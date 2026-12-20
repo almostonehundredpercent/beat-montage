@@ -1,0 +1,11 @@
+__pycache__/
+.venv/
+*.mp4
+*.mp3
+*.wav
+*.mov
+*.mkv
+timeline.json
+lyrics-check.json
+.env*
+.ruff_cache/

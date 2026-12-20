@@ -1,0 +1,4 @@
+interface:
+  display_name: "Beat Montage"
+  short_description: "Cut clips to music using a reference video"
+  default_prompt: "Use $beat-montage to edit my clips using the attached reference and audio."

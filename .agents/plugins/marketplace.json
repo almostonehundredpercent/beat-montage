@@ -1,0 +1,10 @@
+{
+  "name":"beat-montage-tools",
+  "interface":{"displayName":"Beat Montage"},
+  "plugins":[{
+    "name":"beat-montage",
+    "source":{"source":"local","path":"./plugins/beat-montage"},
+    "policy":{"installation":"AVAILABLE","authentication":"ON_INSTALL"},
+    "category":"Creative"
+  }]
+}
