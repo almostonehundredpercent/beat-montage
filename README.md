@@ -41,6 +41,16 @@ Before rendering captions, the script compares two Whisper models on the origina
 - Use `--analyze` to write an editable timeline first. Caption entries are [start frame, exclusive end frame, word]. Edit the captions array only for wording or timing corrections. Recheck and render with `python scripts/edit.py --plan render-1/timeline.json --out render-2`. Edited caption lists and legacy plans are treated as reviewed and protected from automatic overwrites. Use only trusted local plans.
 - Omit caption options for an instrumental. Try `--seconds 6` for a short test. Optional `--tag` and `--stamp` add user-specified text.
 
-The editing preset uses portrait center crops, stepped transitions, and a short fade to black. It estimates timing from the reference. It cannot automatically reproduce every visual effect. Inspect generated shot choices, especially for landscape footage or short source clips.
+## Reference timing and transitions
 
-Run `python -m unittest discover -s tests` from the repository root for the alignment tests.
+Run with `--analyze` first. Compare `reference-markers.json` against the source frames and correct the estimated boundaries, including holds. Pass the reviewed file with `--markers reviewed.json` when planning again in a fresh output folder. Markers use 30 fps frames, with an exclusive end. A horizontal strip that opens, holds and releases over 15 frames looks like this.
+
+```json
+[{"start":154,"end":169,"shape":"strip","mask":{"ease":"linear","progress":[[0,0],[0.16,0.42],[0.92,0.42],[1,1]]}}]
+```
+
+Use `--masks` for diagonal reveals on unclassified multi-frame events. Use `--stepped` for classic card and caption motion. Adjust bounce per transition. Subject cutouts require manually traced polygon keys. The [skill guide](plugins/beat-montage/skills/beat-montage/SKILL.md) covers easing, masks, glow cutouts and frame checks.
+
+The editing preset uses portrait center crops, eased transitions, and a short fade to black. It estimates timing from the reference. It cannot automatically reproduce every visual effect. Inspect generated shot choices, especially for landscape footage or short source clips.
+
+Run `python -m unittest discover -s tests` from the repository root for the lyric, motion and timing tests.

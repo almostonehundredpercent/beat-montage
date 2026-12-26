@@ -1,6 +1,6 @@
 {
   "name":"beat-montage",
-  "version":"1.0.0",
+  "version":"1.1.0",
   "description":"Edit portrait montages with beat detection and automatic lyric checks.",
   "skills":"./skills/",
   "interface":{"displayName":"Beat Montage","shortDescription":"Edit videos to music and check lyric captions","category":"Creative"}

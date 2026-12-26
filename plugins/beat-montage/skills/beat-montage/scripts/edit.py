@@ -7,6 +7,8 @@ from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import motion
+import reference_timing
 import cv2
 import librosa
 import numpy as np
@@ -126,7 +128,7 @@ def render_shot(work, name, selection, frames, ramp, whip_in, incoming=None):
         )
     filters += [
         "fps=30",
-        "tpad=stop_mode=clone:stop_duration=1.2",
+        f"tpad=stop_mode=clone:stop_duration={max(1.2, HANDLE / FPS + .1)}",
         f"scale={EDIT_WIDTH}:{EDIT_HEIGHT}:force_original_aspect_ratio=increase:"
         "force_divisible_by=2:flags=lanczos",
         f"crop={EDIT_WIDTH}:{EDIT_HEIGHT}",
@@ -192,7 +194,9 @@ def wash(img, a):
     return cv2.addWeighted(img, 1 - a, img, 0, 255 * a)
 
 
-def compose(work, jobs, raw, variants):
+def compose(work, jobs, raw, variants, shots=None, smooth=False):
+    shots = shots or [{"fx": k} for k in [*variants, ""]]
+    motion.validate(shots)
     boxes = set()
     dark = {}
     slices = set()
@@ -243,7 +247,7 @@ def compose(work, jobs, raw, variants):
             nxt = read(i + 1)
             prev = variants[i - 1] if i else ""
             kind = variants[i] if nxt else ""
-            lead = {"D": 10, "E": 21, "S": 5, "O": 5}.get(prev, 0)
+            lead = motion.lead(shots[i-1]) if i else 0
             for n in range(length):
                 t = pos + n
                 r = length - n
@@ -281,6 +285,9 @@ def compose(work, jobs, raw, variants):
                         src = f
                         f = old[oldlen + n].copy()
                         w, h = (460, 518) if n < 7 else (506, 736)
+                        if smooth:
+                            k = motion.ease(n / 12)
+                            w, h = round(460 + 80*k), round(518 + 442*k)
                         panel(src, (540 - w) // 2, w, 0, 24, h, 1.13)
                     else:
                         f = cv2.blur(f, (91 if n == 13 else 39, 1))
@@ -292,9 +299,12 @@ def compose(work, jobs, raw, variants):
                     if n in (1, 2):
                         f = cv2.blur(f, (107 if n == 1 else 49, 1))
                     if n >= 3:
-                        f = cropfit(f, 540, 960, 0, 1 + 0.004 * min(n - 3, 16))
+                        f = cropfit(f, 540, 960, 0, 1 + (0.064 * motion.ease((n-3)/16) if smooth else 0.004 * min(n - 3, 16)))
                 if kind == "B" and r <= 12:
-                    if r > 6:
+                    if smooth:
+                        w = round(190 + 270*motion.ease((12-r)/11))
+                        panel(f.copy(), (540-w)//2, w, motion.ease((5-r)/4), 0, 518, 1)
+                    elif r > 6:
                         panel(f.copy(), 175, 190, 0, 0, 518, 1)
                     else:
                         panel(
@@ -344,6 +354,21 @@ def compose(work, jobs, raw, variants):
                         panel(nxt[5 - r], 24, 318, 0, -34, 518, 1.32)
                 if kind == "W" and r <= 2:
                     f = cv2.blur(f, (85, 1))
+                if kind == "M":
+                    duration = motion.lead(shots[i])
+                    if r <= duration:
+                        j = duration - r
+                        f = motion.reveal(f, nxt[j], j/(duration-1), shots[i].get("mask", {}))
+                # Only transform the picture. Caption timing and audio stay independent.
+                incoming = shots[i-1].get("bounce",0) if i else 0
+                outgoing = shots[i].get("bounce",0) if nxt else 0
+                before = shots[i].get("bounce_before",6)
+                after = shots[i-1].get("bounce_after",10) if i else 10
+                pre,post = -6*r/max(1,before),10*n/max(1,after)
+                zoom = max(motion.bounce_scale(post,incoming),motion.bounce_scale(pre,outgoing))
+                if zoom > 1:
+                    frame, strength = (post,incoming) if zoom == motion.bounce_scale(post,incoming) else (pre,outgoing)
+                    f = motion.bounce(f,frame,strength)
                 writer.stdin.write(f.tobytes())
             old, oldlen = curr, length + lead
             curr = nxt
@@ -394,7 +419,7 @@ def glass_card(word, font):
     return mask, art
 
 
-def caption_stream(work, frame_count, captions, flashes, boxes, dark, slices):
+def caption_stream(work, frame_count, captions, flashes, boxes, dark, slices, smooth=False):
     font_path = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts/ariblk.ttf"
     if not font_path.is_file():
         font_path = font_path.with_name("arialbd.ttf")
@@ -475,6 +500,8 @@ def caption_stream(work, frame_count, captions, flashes, boxes, dark, slices):
                                 pic[row : row + 10], 14, axis=1
                             )
                     data = pic.tobytes()
+                if smooth and frame not in dark and frame not in slices:
+                    data = motion.animate_caption(data, frame-start, length)
                 process.stdin.write(data)
             else:
                 process.stdin.write(empty)
@@ -611,37 +638,20 @@ def plan(args):
     grid = sorted(set(round(b * FPS) for b in beats if 0 < b * FPS < total))
     if len(grid) < 2:
         grid = list(range(0, total, 23))
-    bounds = [0]
-    while total - bounds[-1] > 32:
-        a = bounds[-1]
-        density = sum(abs(c / refdur - a / total) < 0.07 for c in cuts)
-        target = 24 * np.clip((1 + 0.14 * len(cuts)) / (1 + density), 0.6, 1.7)
-        options = [m for m in grid if a + 12 <= m <= min(total - 10, a + 45)]
-        if not options:
-            break
-        bounds.append(min(options, key=lambda m: abs(m - a - target)))
-    bounds.append(total)
+    if args.markers:
+        markers = json.loads(args.markers.read_text(encoding="utf-8-sig"))
+    else:
+        markers = reference_timing.measure(ref,cuts)
+    events = reference_timing.boundaries(markers,round(refdur*FPS),total)
+    bounds = [0]+[e["end"] for e in events]+[total]
     sizes = {p: round(float(probe(p)["format"]["duration"]) * FPS) for p in files}
     cursor = {p: 0 for p in files}
     shots = []
     last = None
-    count = len(bounds) - 2
-    windows = (
-        set(
-            round(i * (count + 1) / (min(4, 1 + count // 12) + 1)) - 1
-            for i in range(1, min(4, 1 + count // 12) + 1)
-        )
-        if count >= 3
-        else set()
-    )
-    for i, (a, b) in enumerate(zip(bounds, bounds[1:])):
-        n = b - a
-        fx = "B" if i in windows else ["A", "W", "A", "D", "A", "R"][i % 6]
-        if i == count:
-            fx = ""
-        extra = (10 if shots and shots[-1]["fx"] == "D" else 0) + (
-            13 if fx == "B" else 0
-        )
+    for i,(a,b) in enumerate(zip(bounds,bounds[1:])):
+        n = b-a
+        style = reference_timing.settings(events[i],args.masks,args.stepped) if i<len(events) else dict(fx="",bounce=0)
+        extra = motion.lead(shots[-1]) if shots else 0
         need = n + extra
         pool = [p for p in files if sizes[p] >= need and p != last] or [
             p for p in files if sizes[p] >= need
@@ -657,7 +667,7 @@ def plan(args):
                 file=str(p),
                 offset=start,
                 frames=n,
-                fx=fx,
+                **style,
                 reused=cursor[p] + need > sizes[p],
             )
         )
@@ -669,11 +679,14 @@ def plan(args):
         bpm=bpm,
         beats=grid,
         reference_cuts=cuts,
+        reference_markers=markers,
+        timing_source="manual" if args.markers else "estimated",
         shots=shots,
         captions=captions,
         tag=args.tag,
         stamp=args.stamp,
         vhs=not args.clean,
+        smooth=not args.stepped,
     )
 
 
@@ -691,6 +704,9 @@ def main():
     parser.add_argument(
         "--strict", action="store_true", help="Stop on uncertain lyrics"
     )
+    parser.add_argument("--markers",type=Path,help="Reviewed reference transitions in 30 fps frames")
+    parser.add_argument("--masks", action="store_true", help="Use diagonal reveals for unclassified multi-frame reference transitions")
+    parser.add_argument("--stepped", action="store_true", help="Use classic stepped cards and captions in new plans")
     args = parser.parse_args()
     if not args.out or not (
         args.plan or (args.reference and args.audio and args.clips)
@@ -705,6 +721,11 @@ def main():
     )
     if (out / "timeline.json").exists():
         parser.error("Choose a new output folder")
+    motion.validate(cfg["shots"])
+    if "reference_markers" in cfg:
+        (out / "reference-markers.json").write_text(json.dumps(cfg["reference_markers"],indent=2),encoding="utf8")
+        if cfg.get("timing_source")=="estimated":
+            print("Review estimated reference markers against the footage. Use --markers to replan.")
     flags = []
     reviewed = False
     if args.plan and not args.lyrics and cfg["captions"]:
@@ -754,7 +775,7 @@ def main():
     global VHS, HANDLE
     if not cfg["vhs"]:
         VHS = "null"
-    HANDLE = 36
+    HANDLE = max(36, 13 + max(motion.lead(x) for x in cfg["shots"]))
     source = Path(cfg["audio"])
     jobs = [((Path(x["file"]), x["offset"]), x["frames"]) for x in cfg["shots"]]
     variants = [x["fx"] for x in cfg["shots"][:-1]]
@@ -772,8 +793,9 @@ def main():
             render_shot(work, name, sel, length, kind == "R", prev == "W")
             raw_names.append(name)
             pos += length
-        effects = compose(work, jobs, raw_names, variants)
-        overlays = caption_stream(work, total, captions, *effects)
+        smooth = cfg.get("smooth", False)
+        effects = compose(work, jobs, raw_names, variants, cfg["shots"], smooth)
+        overlays = caption_stream(work, total, captions, *effects, smooth)
         names = ["joined.mp4"]
         vhs_art(work, cfg["stamp"], cfg["tag"])
         (work / "list.txt").write_text(
