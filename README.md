@@ -53,4 +53,25 @@ Use `--masks` for diagonal reveals on unclassified multi-frame events. Use `--st
 
 The editing preset uses portrait center crops, eased transitions, and a short fade to black. It estimates timing from the reference. It cannot automatically reproduce every visual effect. Inspect generated shot choices, especially for landscape footage or short source clips.
 
-Run `python -m unittest discover -s tests` from the repository root for the lyric, motion and timing tests.
+## Layered lettering for custom renders
+
+Version 1.2 adds [lettering.py](plugins/beat-montage/skills/beat-montage/scripts/lettering.py) for custom Python edits. The standard command still renders the original glass captions.
+
+- Choose from 40 recognized font names in six groups. Availability depends on locally installed files. Pass a font folder to `fonts()` outside Windows. No fonts are bundled.
+- Use `animate()` with `rise`, `slide`, `drift`, `lift`, `write`, `track` or `focus` inside an existing lyric cue. Apply the returned offsets when positioning the sprite.
+- Choose `crystal`, `frost`, `outline` or `prism` for translucent text. Restore the foreground after drawing so a subject can cover part of the lettering.
+
+From the skill's scripts directory, given an OpenCV BGR frame and a matching single-channel uint8 glyph mask, composite a title behind a manually traced edge like this.
+
+```python
+import lettering
+
+clean = frame.copy()
+lettering.glass(frame, glyph_mask, finish="prism")
+# Replace these example points with the subject outline for each frame.
+outline = [(60, 180), (88, 70), (130, 45), (166, 180)]
+matte = lettering.polygon(frame.shape, outline, base=(320, 180))
+frame = lettering.foreground(frame, clean, matte)
+```
+
+Run `python -m unittest discover -s tests` from the repository root for the lyric, motion, lettering and timing tests.
